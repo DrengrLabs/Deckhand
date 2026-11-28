@@ -287,15 +287,24 @@ Official Position on Hitch Setup.
 
   1. Pick the employee. Their job title, the vessel (Location on Hitch
      Setup) and the last Location used are filled in for you.
-  2. Enter the appraiser (pick from the crew or type a name, e.g. the OCM),
-     the number of days the appraisal covers, and the date. The appraiser
-     and days from the last appraisal saved on the hitch are filled in.
+  2. Choose the appraiser from the list (the crew on Hitch Setup - add the
+     OCM / NOCM there with "+ Add crew member"; "Someone not on the crew
+     list" lets you type a name) and their job title, then enter the number
+     of days the appraisal covers and the date. The appraiser and days from
+     the last appraisal saved on the hitch are filled in.
   3. Score every subject 7 to 1, or N (not observed / not applicable).
      5 = meets expectations. Hover a subject for its definition; open
      "Scoring standard" for what each score means. Leadership starts at N
      for Pilot Techs -- the form says they aren't appraised on it.
-     Scores of 1, 2, 6 or 7 need supporting examples or documents; the app
-     asks you to confirm you have them.
+     Scores of 1, 2, 6 or 7 need supporting examples or documents: a box
+     appears under the score to type the example. The form itself has no
+     space for these, so they print on a "Supporting Examples" page added
+     at the end of the PDF. Supporting documents can be attached too:
+     under the scores, "+ Add document or photo" takes PDFs and photos
+     (JPG / PNG, up to 10 files of 25 MB each) and adds them to the end
+     of the saved PDF, so the appraisal is one file. They're removed
+     from Deckhand once it's saved. With nothing typed or attached, the
+     app asks you to confirm you have documents to send separately.
      Every score starts at 5 (Overall too) -- change only what's different.
   4. Fill in strengths, development areas, recommended actions, the action
      plan, career progress and your comments. Each strengths / development /

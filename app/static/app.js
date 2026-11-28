@@ -1138,7 +1138,7 @@ function apBlank(person) {
       : { appraiser_name: "", appraiser_title: "" }),
     days: apMeta.defaults.days || "", date: todayStr(),
     vessel: apMeta.defaults.vessel || "", location: apMeta.defaults.location || "",
-    scores, strengths: ["", "", ""], development: ["", "", ""], action_plan: ["", "", ""],
+    scores, examples: {}, strengths: ["", "", ""], development: ["", "", ""], action_plan: ["", "", ""],
     actions: [], career: "", appraiser_comments: "", employee_comments: "",
   };
 }
@@ -1200,11 +1200,103 @@ function apScoreTable(title, subjects, isOverall) {
       return `<td class="ap-score${flag}"><input type="radio" name="sc_${escapeAttr(subj)}" data-subject="${escapeAttr(subj)}" value="${s}"${on ? " checked" : ""} title="${escapeAttr(`${s} - ${apMeta.score_names[s]}`)}"></td>`;
     }).join("");
     const missing = apData.scores[subj] ? "" : " ap-missing";
-    return `<tr><td class="ap-subject${missing}"${def ? ` title="${escapeAttr(def)}"` : ""}>${escapeAttr(subj)}${def ? ' <span class="ap-info">ⓘ</span>' : ""}</td>${cells}</tr>`;
+    return `<tr><td class="ap-subject${missing}"${def ? ` title="${escapeAttr(def)}"` : ""}>${escapeAttr(subj)}${def ? ' <span class="ap-info">ⓘ</span>' : ""}</td>${cells}</tr>${apExampleRow(subj)}`;
   }).join("");
   return `<h3 class="ap-section">${escapeAttr(title)}</h3>
     <div class="table-scroll"><table class="ap-table"><thead><tr><th>${isOverall ? "Overall" : "Subject"}</th>${head}</tr></thead>
     <tbody>${rows}</tbody></table></div>`;
+}
+
+// The row under a subject scored 1, 2, 6 or 7 where the supporting example
+// is typed. (The form has no space for these; they print on an added page.)
+function apExampleRow(subj) {
+  const s = apData.scores[subj];
+  if (!apMeta.needs_examples.includes(s)) return "";
+  return `<tr class="ap-ex-row"><td colspan="${apMeta.scores.length + 1}">
+    <label>Supporting example for this ${escapeAttr(s)} <span class="ap-ex-note">&ndash; printed on a Supporting Examples page at the end of the PDF</span>
+      <textarea rows="2" maxlength="${apMeta.example_max}" data-example="${escapeAttr(subj)}" placeholder="What did you see that supports this score? (Or leave blank if you have supporting documents instead.)">${escapeAttr(apData.examples[subj] || "")}</textarea></label></td></tr>`;
+}
+
+function apBindExample(ta) {
+  ta.addEventListener("input", () => {
+    apData.examples[ta.dataset.example] = ta.value;
+    apFlagNote();
+    apQueueSave();
+  });
+}
+
+// ---- supporting documents (PDFs / photos) attached to the appraisal ----
+// Held with the draft; added to the end of the signed PDF, then removed.
+let apDocs = [];
+function apDocsUrl(extra = "") {
+  return `/api/appraisals/attachments?name=${encodeURIComponent(apData.employee_name)}${extra}`;
+}
+
+function apRenderDocs() {
+  const box = $("#apDocs");
+  if (!box) return;
+  box.innerHTML = apDocs.length
+    ? apDocs.map((a, i) => `<div class="ap-doc"><span>${escapeAttr(a.name)}</span>
+        <span class="ap-ex-note">${a.pages} page${a.pages === 1 ? "" : "s"}</span>
+        <button type="button" class="secondary ap-doc-del" data-i="${i}">Remove</button></div>`).join("")
+    : '<p class="hint" style="margin:4px 0">Nothing attached.</p>';
+  $$(".ap-doc-del", box).forEach((b) => b.addEventListener("click", async () => {
+    try {
+      apDocs = (await api(apDocsUrl(`&id=${encodeURIComponent(apDocs[Number(b.dataset.i)].id)}`), { method: "DELETE" })).attachments;
+    } catch (e) { alert(e.message); }
+    apRenderDocs();
+  }));
+  apFlagNote();
+}
+
+async function apLoadDocs() {
+  const who = apData.employee_name;
+  const res = await api(apDocsUrl());
+  if (!apData || apData.employee_name !== who) return;   // switched employee meanwhile
+  apDocs = res.attachments;
+  apRenderDocs();
+}
+
+async function apUploadDocs(files) {
+  const status = $("#apDocStatus");
+  for (const file of files) {
+    status.textContent = `Adding ${file.name}…`;
+    const fd = new FormData();
+    fd.append("file", file);
+    try {
+      apDocs = (await api(apDocsUrl(), { method: "POST", body: fd })).attachments;
+    } catch (e) {
+      alert(e.message);
+    }
+  }
+  status.textContent = "";
+  apRenderDocs();
+  apQueueSave();   // so the appraisal shows as a draft in progress
+}
+
+// A dropdown that also allows typing something that isn't listed.
+// groups: [{ label, options: [text, ...] }]
+const AP_OTHER = "__other__";
+function apChoice(field, groups, value, firstLabel, otherLabel, placeholder) {
+  const all = groups.flatMap((g) => g.options);
+  const isOther = !!value && !all.includes(value);
+  const opt = (o) => `<option value="${escapeAttr(o)}"${o === value ? " selected" : ""}>${escapeAttr(o)}</option>`;
+  const body = groups.filter((g) => g.options.length).map((g) =>
+    (g.label ? `<optgroup label="${escapeAttr(g.label)}">${g.options.map(opt).join("")}</optgroup>` : g.options.map(opt).join(""))).join("");
+  return `<select data-choice="${field}">
+      <option value="">${escapeAttr(firstLabel)}</option>${body}
+      <option value="${AP_OTHER}"${isOther ? " selected" : ""}>${escapeAttr(otherLabel)}</option></select>
+    <input data-field="${field}" value="${escapeAttr(value)}" placeholder="${escapeAttr(placeholder)}"${isOther ? "" : ' style="display:none"'}>`;
+}
+
+function apSetChoice(field, value) {
+  const sel = $(`#apForm select[data-choice="${field}"]`);
+  const inp = $(`#apForm input[data-field="${field}"]`);
+  const listed = [...sel.options].some((o) => o.value === value && o.value !== AP_OTHER);
+  sel.value = !value ? "" : (listed ? value : AP_OTHER);
+  inp.value = value;
+  inp.style.display = value && !listed ? "" : "none";
+  apData[field] = value;
 }
 
 function apLines(key, label) {
@@ -1282,9 +1374,17 @@ function apOpenMenu(btn, toggle = true) {
 function renderAppraisal() {
   const d = apData;
   const person = apMeta.people.find((p) => p.name === d.employee_name) || {};
-  const crewOptions = apMeta.people.filter((p) => p.name !== d.employee_name)
-    .map((p) => `<option value="${escapeAttr(p.name)}">`).join("");
+  d.examples = d.examples || {};   // drafts saved before v1.2.3
+  // Appraiser: the crew the form names for this grade first, then everyone else.
+  const others = apMeta.people.filter((p) => p.name !== d.employee_name);
+  const formGrades = apMeta.appraised_by_grades[person.grade] || [];
+  const named = others.filter((p) => formGrades.includes(p.grade));
+  const rest = others.filter((p) => !formGrades.includes(p.grade));
+  const withTitle = (list) => list.map((p) => p.name);
   const by = apMeta.appraised_by[person.grade];
+  const appraiserGroups = named.length
+    ? [{ label: `Per the form (${by || "appraiser"})`, options: withTitle(named) }, { label: "Other crew", options: withTitle(rest) }]
+    : [{ label: "", options: withTitle(rest) }];
   const legend = apMeta.scores.map((s) =>
     `<tr><td class="ap-score"><b>${s}</b></td><td><b>${escapeAttr(apMeta.score_names[s])}</b> &ndash; ${escapeAttr(apMeta.score_standard[s])}</td></tr>`).join("");
   $("#apForm").innerHTML = `
@@ -1292,21 +1392,28 @@ function renderAppraisal() {
     <div class="grid ap-head">
       <label>Job Title <input data-field="employee_title" value="${escapeAttr(d.employee_title)}"></label>
       <label>Date of Appraisal <input type="date" data-field="date" value="${escapeAttr(d.date)}"></label>
-      <label>Appraiser Name <input data-field="appraiser_name" list="apCrewList" value="${escapeAttr(d.appraiser_name)}" placeholder="e.g. day shift supervisor"></label>
-      <label>Appraiser Job Title <input data-field="appraiser_title" value="${escapeAttr(d.appraiser_title)}" placeholder="e.g. ROV Supervisor"></label>
+      <label>Appraiser Name ${apChoice("appraiser_name", appraiserGroups, d.appraiser_name, "Choose the appraiser…", "Someone not on the crew list…", "Type the appraiser's name")}</label>
+      <label>Appraiser Job Title ${apChoice("appraiser_title", [{ label: "", options: apMeta.titles }], d.appraiser_title, "Choose a job title…", "Another title…", "Type the job title")}</label>
       <label>No. of days for this Appraisal <input type="number" min="1" data-field="days" value="${escapeAttr(d.days)}" placeholder="e.g. 28"></label>
       <label>Vessel <input data-field="vessel" value="${escapeAttr(d.vessel)}"></label>
       <label>Location <input data-field="location" value="${escapeAttr(d.location)}" placeholder="e.g. Gulf of Mexico"></label>
     </div>
-    <datalist id="apCrewList">${crewOptions}</datalist>
     <details class="ap-legend"><summary>Scoring standard (5 = meets expectations)</summary>
       <table>${legend}</table>
-      <p class="hint" style="margin-top:6px">Scores of 1, 2, 6 or 7 need supporting examples or documents. A 3 or 4 is expected for a new hire or someone recently promoted.</p>
+      <p class="hint" style="margin-top:6px">Scores of 1, 2, 6 or 7 need supporting examples or documents &mdash; a box to type the example appears under the score. A 3 or 4 is expected for a new hire or someone recently promoted.</p>
     </details>
     <p class="hint ap-standard">Every score starts at <b>5 &ndash; Meets Expectations</b> (Overall too) &mdash; change only what's different.</p>
     ${apMeta.sections.map(([title, subjects]) => apScoreTable(title, subjects, false)).join("")}
     ${apScoreTable("Section VI - Overall Performance", [apMeta.overall], true)}
     <div id="apFlagNote"></div>
+    <h3 class="ap-section">Supporting Documents <span class="ap-ex-note">(optional)</span></h3>
+    <p class="hint">PDFs or photos added here go on the end of the saved appraisal, after the form, so everything is one file. They're removed from Deckhand once the appraisal is saved.</p>
+    <div id="apDocs"></div>
+    <div class="row">
+      <button type="button" class="secondary" id="apDocAdd">+ Add document or photo</button>
+      <input type="file" id="apDocFile" accept=".pdf,.jpg,.jpeg,.png" multiple style="display:none">
+      <span id="apDocStatus" class="hint" style="margin:0"></span>
+    </div>
     <h3 class="ap-section">6. Employee Development</h3>
     ${apLines("strengths", "Primary Strengths")}
     ${apLines("development", "Development Areas")}
@@ -1324,23 +1431,48 @@ function renderAppraisal() {
       <button type="button" id="apSignBtn">Review, sign &amp; save</button>
       <button type="button" class="secondary" id="apDiscardBtn">Discard draft</button>
     </div>`;
-  apFlagNote();
+  apDocs = [];
+  apRenderDocs();
+  apLoadDocs().catch(() => {});
+  $("#apDocAdd").addEventListener("click", () => $("#apDocFile").click());
+  $("#apDocFile").addEventListener("change", async (e) => {
+    const files = [...e.target.files];
+    e.target.value = "";
+    await apUploadDocs(files);
+  });
 
   $$("#apForm [data-field]").forEach((inp) => inp.addEventListener("input", () => {
     d[inp.dataset.field] = inp.value;
-    if (inp.dataset.field === "appraiser_name") {
-      const m = apMeta.people.find((p) => p.name === inp.value.trim());
-      const title = $('#apForm [data-field="appraiser_title"]');
-      if (m && m.official_position && !title.value) { title.value = m.official_position; d.appraiser_title = m.official_position; }
+    apQueueSave();
+  }));
+  $$("#apForm select[data-choice]").forEach((sel) => sel.addEventListener("change", () => {
+    const field = sel.dataset.choice;
+    const inp = $(`#apForm input[data-field="${field}"]`);
+    if (sel.value === AP_OTHER) {
+      inp.value = ""; d[field] = "";
+      inp.style.display = "";
+      inp.focus();
+    } else {
+      apSetChoice(field, sel.value);
+      // Picking a crew member fills in their job title from Hitch Setup.
+      const m = field === "appraiser_name" && apMeta.people.find((p) => p.name === sel.value);
+      if (m && m.official_position) apSetChoice("appraiser_title", m.official_position);
     }
     apQueueSave();
   }));
+  $$("#apForm textarea[data-example]").forEach(apBindExample);
   $$("#apForm input[data-subject]").forEach((r) => r.addEventListener("change", () => {
     d.scores[r.dataset.subject] = r.value;
     const row = r.closest("tr");
     row.querySelector(".ap-subject").classList.remove("ap-missing");
     $$("td.ap-score", row).forEach((td) => td.classList.remove("ap-flag"));
     if (apMeta.needs_examples.includes(r.value)) r.closest("td").classList.add("ap-flag");
+    // Show / hide the supporting-example box under this subject.
+    const next = row.nextElementSibling;
+    if (next && next.classList.contains("ap-ex-row")) next.remove();
+    row.insertAdjacentHTML("afterend", apExampleRow(r.dataset.subject));
+    const added = row.nextElementSibling;
+    if (added && added.classList.contains("ap-ex-row")) apBindExample(added.querySelector("textarea"));
     apFlagNote();
     apQueueSave();
   }));
@@ -1370,9 +1502,11 @@ function renderAppraisal() {
 }
 
 function apFlagNote() {
-  const flagged = Object.entries(apData.scores).filter(([, s]) => apMeta.needs_examples.includes(s)).map(([k, s]) => `${k} (${s})`);
+  const flagged = apDocs.length ? [] : Object.entries(apData.scores)
+    .filter(([k, s]) => apMeta.needs_examples.includes(s) && !(apData.examples[k] || "").trim())
+    .map(([k, s]) => `${k} (${s})`);
   $("#apFlagNote").innerHTML = flagged.length
-    ? `<p class="hint warn">Supporting examples or documents are needed for: ${flagged.map(escapeAttr).join(", ")}</p>` : "";
+    ? `<p class="hint warn">Still needs a supporting example (type it in the box under the score) or a supporting document (add it below):${flagged.map(escapeAttr).join(", ")}</p>` : "";
 }
 
 function apCheck(examplesConfirmed) {
@@ -1391,9 +1525,10 @@ async function apSignFlow() {
     const ok = await new Promise((resolve) => {
       showModal(`
         <h3>Supporting examples</h3>
-        <p>The form requires supporting examples or documents for scores of 1, 2, 6 or 7:</p>
+        <p>The form requires supporting examples or documents for scores of 1, 2, 6 or 7. No example has been typed for:</p>
         <ul>${plan.needs_examples.map((s) => `<li>${escapeAttr(s)} &ndash; ${escapeAttr(apData.scores[s])}</li>`).join("")}</ul>
-        <label class="ap-check"><input type="checkbox" id="apExOk"> I have supporting examples or documents for these scores</label>
+        <p class="hint">Go back to type an example in the box under each of these scores or to attach the supporting documents, or tick below if you have documents you'll send separately.</p>
+        <label class="ap-check"><input type="checkbox" id="apExOk"> I have supporting documents for these scores</label>
         <div class="row"><button type="button" id="apExNext" disabled>Continue</button>
           <button type="button" class="secondary" id="apExBack">Go back</button></div>`);
       $("#apExOk").addEventListener("change", (e) => { $("#apExNext").disabled = !e.target.checked; });
@@ -1426,6 +1561,7 @@ async function apSignFlow() {
       ${escapeAttr(shortDate(apData.date))} &middot; ${escapeAttr(apData.days)} days &middot;
       Overall: <b>${escapeAttr(overall)} &ndash; ${escapeAttr(apMeta.score_names[overall])}</b></p>
     ${plan.warnings.length ? `<p class="hint warn">${plan.warnings.map(escapeAttr).join("<br>")}</p>` : ""}
+    ${plan.attachments.length ? `<p class="hint">Attached to the end of the PDF: ${plan.attachments.map(escapeAttr).join(", ")}</p>` : ""}
     <label class="full">Employee Comments (optional)
       <textarea id="apEmpComments" rows="3">${escapeAttr(apData.employee_comments)}</textarea></label>
     <div class="ts-ack-text"><b>${escapeAttr(apData.employee_name)}, please confirm:</b><br>

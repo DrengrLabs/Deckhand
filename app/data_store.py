@@ -459,6 +459,44 @@ def delete_appraisal_draft(employee):
     with _lock:
         if os.path.exists(path):
             os.remove(path)
+        shutil.rmtree(_appraisal_files_dir(employee), ignore_errors=True)
+
+
+# Supporting documents (PDFs / photos) attached to an appraisal in progress.
+# Like the draft they're confidential: they live beside it only until the
+# signed PDF (which includes them) is saved, or the draft is discarded.
+def _appraisal_files_dir(employee):
+    return os.path.splitext(_appraisal_draft_path(employee))[0] + "_files"
+
+
+def list_appraisal_attachments(employee):
+    """[{"id", "name", "path"}] in the order they were added. The id is the
+    stored file name: "NN_<original name>"."""
+    folder = _appraisal_files_dir(employee)
+    if not employee or not os.path.isdir(folder):
+        return []
+    return [{"id": f, "name": f[3:], "path": os.path.join(folder, f)}
+            for f in sorted(os.listdir(folder)) if re.match(r"\d\d_", f)]
+
+
+def add_appraisal_attachment(employee, filename, data):
+    name = re.sub(r"[^A-Za-z0-9 ._()\-]+", "_", os.path.basename(filename or "")).strip(" .") or "document"
+    with _lock:
+        existing = list_appraisal_attachments(employee)
+        n = int(existing[-1]["id"][:2]) + 1 if existing else 1
+        folder = _appraisal_files_dir(employee)
+        os.makedirs(folder, exist_ok=True)
+        file_id = f"{n:02d}_{name[-80:]}"
+        with open(os.path.join(folder, file_id), "wb") as f:
+            f.write(data)
+    return file_id
+
+
+def delete_appraisal_attachment(employee, file_id):
+    with _lock:
+        for a in list_appraisal_attachments(employee):
+            if a["id"] == file_id:
+                os.remove(a["path"])
 
 
 def _appraisal_defaults_path():

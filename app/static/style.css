@@ -203,6 +203,12 @@ button:disabled { opacity: 0.5; cursor: not-allowed; filter: none; }
 .ap-table .ap-score { text-align: center; width: 7%; }
 .ap-table input[type="radio"] { width: 18px; height: 18px; accent-color: var(--accent); cursor: pointer; margin: 0; }
 .ap-table td.ap-flag { background: var(--bad-bg); }
+.ap-table tr.ap-ex-row td { background: var(--bad-bg); padding: 4px 10px 8px; }
+.ap-ex-row label { color: var(--ink); }
+.ap-ex-row textarea { width: 100%; resize: vertical; }
+.ap-ex-note { color: var(--muted); font-size: 12px; }
+.ap-doc { display: flex; align-items: center; gap: 12px; margin: 4px 0; color: var(--ink); font-size: 14px; }
+.ap-doc .ap-doc-del { padding: 3px 10px; }
 .ap-subject.ap-missing { border-left: 3px solid var(--bad-solid); }
 .ap-info { color: var(--muted); font-size: 12px; cursor: help; }
 .ap-legend { margin: 10px 0; background: var(--card); border: 1px solid var(--border); border-radius: 4px; padding: 6px 10px; }

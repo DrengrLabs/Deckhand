@@ -666,6 +666,11 @@ def _clean_appraisal(body):
         return vals + [""] * (3 - len(vals))
     scores = {k: v for k, v in (body.get("scores") or {}).items()
               if k in appraisal.SCORE_ROWS and v in appraisal.SCORES}
+    # Supporting examples typed against individual scores (kept even while a
+    # score is back at 3-5, so changing a score doesn't lose what was typed).
+    examples = {k: " ".join(str(v).split())[:appraisal.EXAMPLE_MAX]
+                for k, v in (body.get("examples") or {}).items()
+                if k in appraisal.SCORE_ROWS and str(v).strip()}
     return {
         "employee_name": str(body.get("employee_name", "")).strip(),
         "employee_title": str(body.get("employee_title", "")).strip(),
@@ -675,7 +680,7 @@ def _clean_appraisal(body):
         "date": str(body.get("date", "")).strip(),
         "vessel": str(body.get("vessel", "")).strip(),
         "location": str(body.get("location", "")).strip(),
-        "scores": scores,
+        "scores": scores, "examples": examples,
         "strengths": lines("strengths"), "development": lines("development"), "action_plan": lines("action_plan"),
         "actions": [a for a in (body.get("actions") or []) if a in appraisal.RECOMMENDED_ACTIONS],
         "career": body.get("career") if body.get("career") in appraisal.CAREER_PROGRESS else "",
@@ -712,9 +717,16 @@ def _appraisal_plan(hitch, data, examples_confirmed=False):
     missing = appraisal.missing_scores(data["scores"])
     if missing:
         problems.append(f"Score every subject (use N if not observed). Missing: {', '.join(missing)}.")
-    flagged = appraisal.needs_examples(data["scores"])
+    # Scores of 1/2/6/7 need a supporting example typed against them, or the
+    # appraiser's confirmation that they hold supporting documents instead.
+    # Documents attached to the appraisal count as that confirmation.
+    attachments = data_store.list_appraisal_attachments(data["employee_name"])
+    flagged = [s for s in appraisal.needs_examples(data["scores"]) if not data["examples"].get(s)]
+    if attachments:
+        flagged = []
     if flagged and not examples_confirmed:
-        problems.append("Scores of 1, 2, 6 or 7 need supporting examples or documents - confirm you have them.")
+        problems.append("Scores of 1, 2, 6 or 7 need supporting examples or documents - type an example under"
+                        " each, attach the documents, or confirm you have supporting documents.")
 
     # Section 3: who appraises each grade. A different appraiser is allowed
     # (rotations need flexibility) but flagged.
@@ -742,7 +754,7 @@ def _appraisal_plan(hitch, data, examples_confirmed=False):
         path = appraisal.available_path(
             os.path.join(out_dir, appraisal.file_name(member["name"], data["appraiser_name"], date)))
     return {"problems": problems, "warnings": warnings, "path": path, "date": date,
-            "needs_examples": flagged, "grade": grade}
+            "needs_examples": flagged, "grade": grade, "attachments": [a["name"] for a in attachments]}
 
 
 @app.route("/api/appraisals", methods=["GET"])
@@ -771,6 +783,8 @@ def api_appraisals():
         "score_standard": appraisal.SCORE_STANDARD, "needs_examples": list(appraisal.NEEDS_EXAMPLES),
         "definitions": appraisal.DEFINITIONS, "actions": appraisal.RECOMMENDED_ACTIONS,
         "career": appraisal.CAREER_PROGRESS, "appraised_by": appraisal.APPRAISED_BY_TEXT,
+        "appraised_by_grades": appraisal.APPRAISED_BY, "titles": list(appraisal.GRADES),
+        "example_max": appraisal.EXAMPLE_MAX,
         "default_not_applicable": appraisal.DEFAULT_NOT_APPLICABLE,
     })
 
@@ -828,11 +842,47 @@ def api_delete_appraisal_draft():
     return jsonify({"ok": True})
 
 
+def _attachment_list(employee):
+    out = []
+    for a in data_store.list_appraisal_attachments(employee):
+        try:
+            with open(a["path"], "rb") as f:
+                pages = appraisal.attachment_pages(f.read(), a["name"])
+        except (OSError, ValueError):
+            pages = 0
+        out.append({"id": a["id"], "name": a["name"], "pages": pages})
+    return out
+
+
+@app.route("/api/appraisals/attachments", methods=["GET", "POST", "DELETE"])
+def api_appraisal_attachments():
+    """Supporting documents for the appraisal in progress for ?name=...
+    They're added to the end of the signed PDF, then removed from the app."""
+    employee = request.args.get("name", "").strip()
+    if not _crew_member(data_store.get_hitch(), employee):
+        return jsonify({"error": "Choose the employee from this hitch's crew roster."}), 400
+    if request.method == "POST":
+        upload = request.files.get("file")
+        if not upload or not upload.filename:
+            return jsonify({"error": "No file was chosen."}), 400
+        if len(data_store.list_appraisal_attachments(employee)) >= appraisal.ATTACHMENT_MAX_FILES:
+            return jsonify({"error": f"No more than {appraisal.ATTACHMENT_MAX_FILES} documents can be attached."}), 400
+        data = upload.read()
+        try:
+            appraisal.attachment_pages(data, upload.filename)
+        except ValueError as e:
+            return jsonify({"error": f"{upload.filename}: {e}"}), 400
+        data_store.add_appraisal_attachment(employee, upload.filename, data)
+    elif request.method == "DELETE":
+        data_store.delete_appraisal_attachment(employee, request.args.get("id", ""))
+    return jsonify({"attachments": _attachment_list(employee)})
+
+
 @app.route("/api/appraisals/check", methods=["POST"])
 def api_check_appraisal():
     body = request.get_json(force=True)
     plan = _appraisal_plan(data_store.get_hitch(), _clean_appraisal(body), bool(body.get("examples_confirmed")))
-    return jsonify({k: plan[k] for k in ("problems", "warnings", "path", "needs_examples")})
+    return jsonify({k: plan[k] for k in ("problems", "warnings", "path", "needs_examples", "attachments")})
 
 
 @app.route("/api/appraisals/generate", methods=["POST"])
@@ -850,12 +900,17 @@ def api_generate_appraisal():
     template = os.path.join(data_store.TEMPLATES_ROOT, "EVAL", "DOUS Performance Appraisal rev 1.pdf")
     try:
         appraisal.fill_appraisal(template, plan["path"], {**data, "date": plan["date"]},
+                                 attachments=[a["path"] for a in
+                                              data_store.list_appraisal_attachments(data["employee_name"])],
                                  appraiser_sig=data_store.get_signature_path(data["appraiser_name"]),
                                  employee_sig=data_store.get_signature_path(data["employee_name"]))
     except PermissionError:
         return jsonify({"error": f"Couldn't save '{plan['path']}' - it's probably open in another program."}), 409
     except OSError as e:
         return jsonify({"error": f"Couldn't save the appraisal: {e}"}), 400
+    except Exception as e:   # an attached document that can't be merged
+        return jsonify({"error": f"Couldn't build the appraisal PDF ({e}). If a document is attached, remove it"
+                                 " and try again."}), 400
     data_store.delete_appraisal_draft(data["employee_name"])
     data_store.save_appraisal_defaults({"location": data["location"], "appraiser_name": data["appraiser_name"],
                                         "appraiser_title": data["appraiser_title"], "days": data["days"]})

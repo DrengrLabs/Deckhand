@@ -44,6 +44,9 @@ SCORE_STANDARD = {
 }
 # Scores the form says must be backed by supporting examples or documents.
 NEEDS_EXAMPLES = ("1", "2", "6", "7")
+# The form has no space for those examples, so the ones typed in the app are
+# printed on an extra "Supporting Examples" page added after the signatures.
+EXAMPLE_MAX = 400
 
 SECTIONS = [
     ("Section I - Health, Safety and the Environment", ["Health", "Safety", "The Environment"]),
@@ -257,13 +260,77 @@ def needs_examples(scores):
     return [s for s in SUBJECTS + [OVERALL] if scores.get(s) in NEEDS_EXAMPLES]
 
 
-def fill_appraisal(template_path, out_path, data, appraiser_sig=None, employee_sig=None):
+# Supporting documents the appraiser attaches: added to the end of the PDF.
+ATTACHMENT_TYPES = (".pdf", ".jpg", ".jpeg", ".png")
+ATTACHMENT_MAX_MB = 25
+ATTACHMENT_MAX_FILES = 10
+
+
+def attachment_pages(data, filename):
+    """Page count of an uploaded supporting document; ValueError (with a
+    message for the user) if it isn't a PDF / photo that can be attached."""
+    ext = os.path.splitext(filename or "")[1].lower()
+    if ext not in ATTACHMENT_TYPES:
+        raise ValueError("Only PDFs and photos (JPG or PNG) can be attached.")
+    if len(data) > ATTACHMENT_MAX_MB * 1024 * 1024:
+        raise ValueError(f"That file is larger than {ATTACHMENT_MAX_MB} MB.")
+    try:
+        with pymupdf.open(stream=data, filetype=ext[1:]) as src:
+            if src.needs_pass:
+                raise ValueError("That PDF is password-protected - remove the password first.")
+            pages = src.page_count
+    except ValueError:
+        raise
+    except Exception:
+        raise ValueError("That file couldn't be read - it may be damaged or not really a PDF / photo.")
+    if pages < 1:
+        raise ValueError("That file has no pages.")
+    return pages
+
+
+def _jpeg_rotation(path):
+    """Degrees (anticlockwise) to turn a phone photo upright, from its EXIF
+    orientation tag; 0 when there's none."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(65536)
+        i = head.find(b"Exif\x00\x00")
+        if not head.startswith(b"\xff\xd8") or i < 0:
+            return 0
+        tiff = head[i + 6:]
+        order = "little" if tiff[:2] == b"II" else "big"
+        ifd = int.from_bytes(tiff[4:8], order)
+        for n in range(int.from_bytes(tiff[ifd:ifd + 2], order)):
+            entry = tiff[ifd + 2 + 12 * n:ifd + 14 + 12 * n]
+            if int.from_bytes(entry[:2], order) == 0x0112:
+                return {3: 180, 6: 270, 8: 90}.get(int.from_bytes(entry[8:10], order), 0)
+    except (OSError, ValueError, IndexError):
+        pass
+    return 0
+
+
+def _append_attachments(doc, paths):
+    """PDFs are added as they are; a photo gets a page of its own."""
+    page_rect = doc[FORM_PAGE].rect
+    for path in paths or []:
+        if path.lower().endswith(".pdf"):
+            with pymupdf.open(path) as src:
+                doc.insert_pdf(src)
+        else:
+            page = doc.new_page(width=page_rect.width, height=page_rect.height)
+            page.insert_image(page_rect + (36, 36, -36, -36), filename=path, keep_proportion=True,
+                              rotate=_jpeg_rotation(path))
+
+
+def fill_appraisal(template_path, out_path, data, appraiser_sig=None, employee_sig=None, attachments=None):
     """Write one appraisal PDF.
 
     data: employee_name, employee_title, appraiser_name, appraiser_title,
     days, date (datetime.date), vessel, location, scores {subject: "7".."1"/"N"},
     strengths/development/action_plan (3 lines each), actions [labels],
-    career (one label), appraiser_comments, employee_comments.
+    career (one label), appraiser_comments, employee_comments,
+    examples {subject: text}. attachments: paths of supporting documents
+    (PDFs / photos) to add after the form.
     """
     doc = pymupdf.open(template_path)
     regular, bold = _font(), _font(bold=True)
@@ -345,10 +412,66 @@ def fill_appraisal(template_path, out_path, data, appraiser_sig=None, employee_s
         if sig and os.path.exists(sig):
             page.insert_image(pymupdf.Rect(rect), pixmap=_trim_signature(sig), keep_proportion=True)
 
+    _examples_pages(doc, data, regular, bold)
+
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     doc.subset_fonts()
+    _append_attachments(doc, attachments)
     doc.save(out_path, garbage=3, deflate=True)
     doc.close()
+
+
+def _wrap(text, font, size, width):
+    lines, line = [], ""
+    for word in text.split():
+        trial = f"{line} {word}".strip()
+        if line and font.text_length(trial, fontsize=size) > width:
+            lines.append(line)
+            line = word
+        else:
+            line = trial
+    return lines + [line] if line else lines
+
+
+def _examples_pages(doc, data, regular, bold):
+    """Add a "Supporting Examples" page (more if needed) after the signature
+    page, listing the example typed against each score of 1, 2, 6 or 7.
+    Nothing is added when no examples were typed."""
+    scores, examples = data.get("scores") or {}, data.get("examples") or {}
+    entries = [(s, scores[s], examples[s].strip()) for s in SUBJECTS + [OVERALL]
+               if scores.get(s) in NEEDS_EXAMPLES and (examples.get(s) or "").strip()]
+    if not entries:
+        return
+    rect = doc[FORM_PAGE].rect
+    x0, x1, top, bottom = 72.5, 539.62, 72.0, rect.height - 72.0
+    state = {"page": None, "writer": None, "y": 0.0}
+
+    def new_page():
+        if state["page"] is not None:
+            state["writer"].write_text(state["page"])
+        state["page"] = doc.new_page(width=rect.width, height=rect.height)
+        state["writer"] = pymupdf.TextWriter(rect, color=(0, 0, 0))
+        w = state["writer"]
+        w.append((x0, top + 14), "DeepOcean Performance Appraisal - Supporting Examples", font=bold, fontsize=14)
+        w.append((x0, top + 30), f"{data.get('employee_name', '')}  -  appraised by {data.get('appraiser_name', '')}"
+                                 f"  -  {us_date(data['date'])}  -  Confidential", font=regular, fontsize=10)
+        w.append((x0, top + 44), "Examples supporting the scores of 1, 2, 6 or 7 given in this appraisal.",
+                 font=regular, fontsize=10)
+        state["y"] = top + 70
+
+    new_page()
+    for subject, score, text in entries:
+        lines = _wrap(text, regular, SIZE_LINE, x1 - x0 - 12)
+        if state["y"] + 16 + 14 * len(lines) > bottom:
+            new_page()
+        state["writer"].append((x0, state["y"]), f"{subject}:  {score} - {SCORE_NAMES[score]}",
+                               font=bold, fontsize=SIZE_LINE)
+        state["y"] += 15
+        for line in lines:
+            state["writer"].append((x0 + 12, state["y"]), line, font=regular, fontsize=SIZE_LINE)
+            state["y"] += 14
+        state["y"] += 9
+    state["writer"].write_text(state["page"])
 
 
 def available_path(path):
